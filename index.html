@@ -2699,15 +2699,6 @@ function doPost(e) {
             }
 
             appState.photos.forEach((photo, index) => {
-                let fileIdMatch = (photo.url && photo.url.match(/id=([^&]+)/)) || (photo.thumb && photo.thumb.match(/id=([^&]+)/));
-                let safeThumb = photo.thumb;
-
-                if (fileIdMatch && fileIdMatch[1]) {
-                    safeThumb = `https://drive.google.com/thumbnail?id=${fileIdMatch[1]}&sz=w200`;
-                } else if (photo.thumb && photo.thumb.includes('picsum.photos')) {
-                    safeThumb = photo.thumb;
-                }
-
                 const fallbackUrls = getPhotoFallbackUrls(photo, 'thumb');
                 const isSelected = appState.selectedPhotos.has(photo.id);
 
@@ -2742,11 +2733,6 @@ function doPost(e) {
                 card.innerHTML = `
                     ${checkBadge}
                     <div class="w-full min-h-[90px] shimmer-bg relative overflow-hidden">
-                        <img src="${safeThumb}" alt="${safePhotoId}" draggable="false" 
-                            class="w-full h-auto block transition-transform duration-300 group-hover:scale-105 pointer-events-none opacity-0" 
-                            loading="lazy" 
-                            onload="this.classList.remove('opacity-0'); this.parentElement.classList.remove('shimmer-bg', 'min-h-[90px]');"
-                            onerror="this.src='https://placehold.co/400x300/e2e8f0/64748b?text=Gambar+Gagal+Dimuat'; this.classList.remove('opacity-0'); this.parentElement.classList.remove('shimmer-bg', 'min-h-[90px]');">
                         <img alt="${safePhotoId}" draggable="false" referrerpolicy="no-referrer"
                             class="gallery-thumb-img w-full h-auto block transition-transform duration-300 group-hover:scale-105 pointer-events-none opacity-0">
                     </div>
@@ -2766,7 +2752,6 @@ function doPost(e) {
                 imgEl._queued = false;
 
                 card.addEventListener('click', (e) => {
-                    if (!e.target.closest('.btn-zoom') && !e.target.closest('.btn-download')) {
                     if (!e.target.closest('.btn-zoom') && !e.target.closest('.btn-download') && !e.target.closest('.btn-retry-img')) {
                         toggleSelection(photo.id);
                     }
@@ -2912,15 +2897,6 @@ function doPost(e) {
         }
 
         function getSafePhotoUrl(photo) {
-            if (!photo) return '';
-            let fileIdMatch = (photo.url && photo.url.match(/id=([^&]+)/)) || (photo.thumb && photo.thumb.match(/id=([^&]+)/));
-            if (fileIdMatch && fileIdMatch[1]) {
-                // sz=w800 membatasi resolusi khusus fullscreen agar loading cepat & ringan
-                return `https://drive.google.com/thumbnail?id=${fileIdMatch[1]}&sz=w800`;
-            } else if (photo.url && photo.url.includes('picsum.photos')) {
-                return photo.url;
-            }
-            return photo.url || photo.thumb || '';
             const urls = getPhotoFallbackUrls(photo, 'full');
             return urls.length > 0 ? urls[0] : '';
         }
@@ -2988,7 +2964,6 @@ function doPost(e) {
                 els.btnNextPhoto.classList.add('hidden');
             }
 
-            const safeUrl = getSafePhotoUrl(photo);
             const fullUrls = getPhotoFallbackUrls(photo, 'full');
 
             // Transisi pergantian foto yang halus (tanpa kedip hitam kaku)
@@ -3001,18 +2976,14 @@ function doPost(e) {
 
                 // Timer cadangan jika gambar butuh waktu memuat > 120ms
                 const showLoaderTimer = setTimeout(() => {
-                    if (currentFullscreenIndex === index && !els.fullscreenImage.complete) {
                     if (currentFullscreenIndex === index) {
                         els.fullscreenLoader.classList.remove('hidden');
                     }
                 }, 120);
 
-                const tempImg = new Image();
-                tempImg.onload = () => {
                 loadImageWithFallback(fullUrls, (resolvedUrl) => {
                     clearTimeout(showLoaderTimer);
                     if (currentFullscreenIndex === index) {
-                        els.fullscreenImage.src = safeUrl;
                         els.fullscreenImage.src = resolvedUrl;
                         requestAnimationFrame(() => {
                             els.fullscreenImage.style.transition = 'transform 0.22s cubic-bezier(0.25, 0.46, 0.45, 0.94), opacity 0.22s ease';
@@ -3022,8 +2993,6 @@ function doPost(e) {
                             els.fullscreenLoader.classList.add('hidden');
                         });
                     }
-                };
-                tempImg.onerror = () => {
                 }, () => {
                     clearTimeout(showLoaderTimer);
                     if (currentFullscreenIndex === index) {
@@ -3034,8 +3003,6 @@ function doPost(e) {
                         els.fullscreenImage.classList.remove('opacity-0');
                         els.fullscreenLoader.classList.add('hidden');
                     }
-                };
-                tempImg.src = safeUrl;
                 });
             } else {
                 // Pembukaan awal fullscreen
@@ -3043,14 +3010,8 @@ function doPost(e) {
                 els.fullscreenLoader.classList.remove('hidden');
                 els.fullscreenImage.style.transition = 'none';
                 els.fullscreenImage.style.transform = 'translate(0px, 0px) scale(1)';
-                els.fullscreenImage.src = safeUrl;
                 els.fullscreenImage.onerror = null;
 
-                els.fullscreenImage.onerror = () => {
-                    els.fullscreenImage.src = 'https://placehold.co/800x600/111827/ffffff?text=Gambar+Gagal+Dimuat';
-                    els.fullscreenImage.classList.remove('opacity-0');
-                    els.fullscreenLoader.classList.add('hidden');
-                };
                 loadImageWithFallback(fullUrls, (resolvedUrl) => {
                     if (currentFullscreenIndex === index) {
                         els.fullscreenImage.src = resolvedUrl;
