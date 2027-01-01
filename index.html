@@ -2476,7 +2476,167 @@ function doPost(e) {
             return 2;
         }
 
+        // --- HELPER URL & ANTREAN MUAT GAMBAR ANTI-LIMIT GOOGLE DRIVE ---
+        function extractDriveFileId(photo) {
+            if (!photo) return null;
+            const sources = [photo.url, photo.thumb].filter(Boolean);
+            for (const src of sources) {
+                const idParam = src.match(/[?&]id=([^&]+)/);
+                if (idParam && idParam[1]) return idParam[1];
+                const pathMatch = src.match(/\/d\/([^/=?&]+)/);
+                if (pathMatch && pathMatch[1]) return pathMatch[1];
+            }
+            return null;
+        }
+
+        function getPhotoFallbackUrls(photo, mode = 'thumb') {
+            const fileId = extractDriveFileId(photo);
+            if (fileId) {
+                if (mode === 'full') {
+                    return [
+                        `https://lh3.googleusercontent.com/d/${fileId}=w1200`,
+                        `https://drive.google.com/thumbnail?id=${fileId}&sz=w1000`,
+                        `https://drive.google.com/uc?export=view&id=${fileId}`
+                    ];
+                }
+                return [
+                    `https://lh3.googleusercontent.com/d/${fileId}=w400`,
+                    `https://drive.google.com/thumbnail?id=${fileId}&sz=w400`,
+                    `https://lh3.googleusercontent.com/d/${fileId}=w300`,
+                    `https://drive.google.com/thumbnail?id=${fileId}&sz=w250`
+                ];
+            }
+            const fallback = mode === 'full' ? (photo.url || photo.thumb) : (photo.thumb || photo.url);
+            return fallback ? [fallback] : [];
+        }
+
+        function loadImageWithFallback(urls, onSuccess, onFail) {
+            if (!urls || urls.length === 0) {
+                if (onFail) onFail();
+                return;
+            }
+            let attempt = 0;
+            const tryNext = () => {
+                if (attempt >= urls.length) {
+                    if (onFail) onFail();
+                    return;
+                }
+                const url = urls[attempt++];
+                const probe = new Image();
+                probe.referrerPolicy = 'no-referrer';
+                probe.onload = () => {
+                    if (onSuccess) onSuccess(url);
+                };
+                probe.onerror = () => {
+                    setTimeout(tryNext, attempt === 1 ? 300 : 800);
+                };
+                probe.src = url;
+            };
+            tryNext();
+        }
+
+        let galleryRenderGeneration = 0;
+        let galleryImageObserver = null;
+        let imageLoadQueue = [];
+        let activeImageLoads = 0;
+        const MAX_CONCURRENT_IMAGE_LOADS = 6;
+
+        function resetGalleryImageLoader() {
+            galleryRenderGeneration++;
+            if (galleryImageObserver) {
+                galleryImageObserver.disconnect();
+                galleryImageObserver = null;
+            }
+            imageLoadQueue = [];
+            activeImageLoads = 0;
+        }
+
+        function processImageLoadQueue() {
+            while (activeImageLoads < MAX_CONCURRENT_IMAGE_LOADS && imageLoadQueue.length > 0) {
+                const job = imageLoadQueue.shift();
+                if (!job || job.gen !== galleryRenderGeneration) continue;
+                if (!job.img || !job.img.isConnected) continue;
+
+                activeImageLoads++;
+                const url = job.urls[job.attempt];
+                const img = job.img;
+                const wrapper = img.parentElement;
+
+                const finishSlot = () => {
+                    activeImageLoads = Math.max(0, activeImageLoads - 1);
+                    processImageLoadQueue();
+                };
+
+                const probe = new Image();
+                probe.referrerPolicy = 'no-referrer';
+                probe.onload = () => {
+                    if (job.gen === galleryRenderGeneration && img.isConnected) {
+                        img.src = url;
+                        img.classList.remove('opacity-0');
+                        if (wrapper) {
+                            wrapper.classList.remove('shimmer-bg', 'min-h-[90px]');
+                            const retryOverlay = wrapper.querySelector('.img-retry-overlay');
+                            if (retryOverlay) retryOverlay.remove();
+                        }
+                    }
+                    finishSlot();
+                };
+                probe.onerror = () => {
+                    finishSlot();
+                    if (job.gen !== galleryRenderGeneration || !img.isConnected) return;
+
+                    if (job.attempt + 1 < job.urls.length) {
+                        const nextAttempt = job.attempt + 1;
+                        const delay = nextAttempt === 1 ? 450 : (nextAttempt === 2 ? 1200 : 2400);
+                        setTimeout(() => {
+                            if (job.gen === galleryRenderGeneration && img.isConnected) {
+                                imageLoadQueue.push({
+                                    img,
+                                    urls: job.urls,
+                                    attempt: nextAttempt,
+                                    gen: job.gen
+                                });
+                                processImageLoadQueue();
+                            }
+                        }, delay);
+                    } else if (wrapper) {
+                        wrapper.classList.remove('shimmer-bg');
+                        if (!wrapper.querySelector('.img-retry-overlay')) {
+                            const retryOverlay = document.createElement('div');
+                            retryOverlay.className = 'img-retry-overlay absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 p-2 text-center z-20';
+                            retryOverlay.innerHTML = `
+                                <span class="text-[11px] font-medium">Gagal memuat</span>
+                                <button type="button" class="btn-retry-img pointer-events-auto px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-[11px] font-semibold shadow-sm transition active:scale-95">Muat Ulang</button>
+                            `;
+                            retryOverlay.querySelector('.btn-retry-img').addEventListener('click', (e) => {
+                                e.stopPropagation();
+                                retryOverlay.remove();
+                                wrapper.classList.add('shimmer-bg');
+                                imageLoadQueue.unshift({
+                                    img,
+                                    urls: job.urls,
+                                    attempt: 0,
+                                    gen: galleryRenderGeneration
+                                });
+                                processImageLoadQueue();
+                            });
+                            wrapper.appendChild(retryOverlay);
+                        }
+                    }
+                };
+                probe.src = url;
+            }
+        }
+
+        function enqueueGalleryImageLoad(img, urls, gen) {
+            if (!urls || urls.length === 0) return;
+            imageLoadQueue.push({ img, urls, attempt: 0, gen });
+            processImageLoadQueue();
+        }
+
         function renderGallery() {
+            resetGalleryImageLoader();
+            const currentGen = galleryRenderGeneration;
             els.photoGrid.innerHTML = '';
 
             // 1. Urutkan nama file secara alfanumerik alami (Natural Sort: IMG_1, IMG_2, IMG_10...)
@@ -2522,6 +2682,22 @@ function doPost(e) {
                 colContainers.push(colDiv);
             }
 
+            // 3. Siapkan IntersectionObserver agar gambar dimuat bertahap sesuai scroll (anti rate-limit Drive)
+            if ('IntersectionObserver' in window) {
+                galleryImageObserver = new IntersectionObserver((entries, observer) => {
+                    entries.forEach(entry => {
+                        if (entry.isIntersecting) {
+                            const img = entry.target;
+                            observer.unobserve(img);
+                            if (img._fallbackUrls && !img._queued) {
+                                img._queued = true;
+                                enqueueGalleryImageLoad(img, img._fallbackUrls, currentGen);
+                            }
+                        }
+                    });
+                }, { rootMargin: '400px 0px' });
+            }
+
             appState.photos.forEach((photo, index) => {
                 let fileIdMatch = (photo.url && photo.url.match(/id=([^&]+)/)) || (photo.thumb && photo.thumb.match(/id=([^&]+)/));
                 let safeThumb = photo.thumb;
@@ -2532,6 +2708,7 @@ function doPost(e) {
                     safeThumb = photo.thumb;
                 }
 
+                const fallbackUrls = getPhotoFallbackUrls(photo, 'thumb');
                 const isSelected = appState.selectedPhotos.has(photo.id);
 
                 const card = document.createElement('div');
@@ -2570,6 +2747,8 @@ function doPost(e) {
                             loading="lazy" 
                             onload="this.classList.remove('opacity-0'); this.parentElement.classList.remove('shimmer-bg', 'min-h-[90px]');"
                             onerror="this.src='https://placehold.co/400x300/e2e8f0/64748b?text=Gambar+Gagal+Dimuat'; this.classList.remove('opacity-0'); this.parentElement.classList.remove('shimmer-bg', 'min-h-[90px]');">
+                        <img alt="${safePhotoId}" draggable="false" referrerpolicy="no-referrer"
+                            class="gallery-thumb-img w-full h-auto block transition-transform duration-300 group-hover:scale-105 pointer-events-none opacity-0">
                     </div>
                     
                     ${watermarkHtml}
@@ -2582,8 +2761,13 @@ function doPost(e) {
                     ${downloadBtnHtml}
                 `;
 
+                const imgEl = card.querySelector('.gallery-thumb-img');
+                imgEl._fallbackUrls = fallbackUrls;
+                imgEl._queued = false;
+
                 card.addEventListener('click', (e) => {
                     if (!e.target.closest('.btn-zoom') && !e.target.closest('.btn-download')) {
+                    if (!e.target.closest('.btn-zoom') && !e.target.closest('.btn-download') && !e.target.closest('.btn-retry-img')) {
                         toggleSelection(photo.id);
                     }
                 });
@@ -2604,6 +2788,14 @@ function doPost(e) {
                 // Masukkan kartu ke kolom sesuai urutan berurutan kiri ke kanan
                 const targetCol = colContainers[index % colCount];
                 targetCol.appendChild(card);
+
+                // Daftarkan ke observer / antrean muat bertahap
+                if (galleryImageObserver) {
+                    galleryImageObserver.observe(imgEl);
+                } else {
+                    imgEl._queued = true;
+                    enqueueGalleryImageLoad(imgEl, fallbackUrls, currentGen);
+                }
             });
         }
 
@@ -2729,6 +2921,8 @@ function doPost(e) {
                 return photo.url;
             }
             return photo.url || photo.thumb || '';
+            const urls = getPhotoFallbackUrls(photo, 'full');
+            return urls.length > 0 ? urls[0] : '';
         }
 
         function preloadAdjacentPhotos(currentIndex) {
@@ -2743,10 +2937,12 @@ function doPost(e) {
 
             if (nextUrl) {
                 const imgNext = new Image();
+                imgNext.referrerPolicy = 'no-referrer';
                 imgNext.src = nextUrl;
             }
             if (prevUrl) {
                 const imgPrev = new Image();
+                imgPrev.referrerPolicy = 'no-referrer';
                 imgPrev.src = prevUrl;
             }
         }
@@ -2793,6 +2989,7 @@ function doPost(e) {
             }
 
             const safeUrl = getSafePhotoUrl(photo);
+            const fullUrls = getPhotoFallbackUrls(photo, 'full');
 
             // Transisi pergantian foto yang halus (tanpa kedip hitam kaku)
             if (isAlreadyOpen && direction !== 0) {
@@ -2805,15 +3002,18 @@ function doPost(e) {
                 // Timer cadangan jika gambar butuh waktu memuat > 120ms
                 const showLoaderTimer = setTimeout(() => {
                     if (currentFullscreenIndex === index && !els.fullscreenImage.complete) {
+                    if (currentFullscreenIndex === index) {
                         els.fullscreenLoader.classList.remove('hidden');
                     }
                 }, 120);
 
                 const tempImg = new Image();
                 tempImg.onload = () => {
+                loadImageWithFallback(fullUrls, (resolvedUrl) => {
                     clearTimeout(showLoaderTimer);
                     if (currentFullscreenIndex === index) {
                         els.fullscreenImage.src = safeUrl;
+                        els.fullscreenImage.src = resolvedUrl;
                         requestAnimationFrame(() => {
                             els.fullscreenImage.style.transition = 'transform 0.22s cubic-bezier(0.25, 0.46, 0.45, 0.94), opacity 0.22s ease';
                             els.fullscreenImage.style.transform = 'translate(0px, 0px) scale(1)';
@@ -2824,6 +3024,7 @@ function doPost(e) {
                     }
                 };
                 tempImg.onerror = () => {
+                }, () => {
                     clearTimeout(showLoaderTimer);
                     if (currentFullscreenIndex === index) {
                         els.fullscreenImage.src = 'https://placehold.co/800x600/111827/ffffff?text=Gambar+Gagal+Dimuat';
@@ -2835,6 +3036,7 @@ function doPost(e) {
                     }
                 };
                 tempImg.src = safeUrl;
+                });
             } else {
                 // Pembukaan awal fullscreen
                 els.fullscreenImage.classList.add('opacity-0');
@@ -2842,12 +3044,28 @@ function doPost(e) {
                 els.fullscreenImage.style.transition = 'none';
                 els.fullscreenImage.style.transform = 'translate(0px, 0px) scale(1)';
                 els.fullscreenImage.src = safeUrl;
+                els.fullscreenImage.onerror = null;
 
                 els.fullscreenImage.onerror = () => {
                     els.fullscreenImage.src = 'https://placehold.co/800x600/111827/ffffff?text=Gambar+Gagal+Dimuat';
                     els.fullscreenImage.classList.remove('opacity-0');
                     els.fullscreenLoader.classList.add('hidden');
                 };
+                loadImageWithFallback(fullUrls, (resolvedUrl) => {
+                    if (currentFullscreenIndex === index) {
+                        els.fullscreenImage.src = resolvedUrl;
+                        els.fullscreenImage.style.opacity = '1';
+                        els.fullscreenImage.classList.remove('opacity-0');
+                        els.fullscreenLoader.classList.add('hidden');
+                    }
+                }, () => {
+                    if (currentFullscreenIndex === index) {
+                        els.fullscreenImage.src = 'https://placehold.co/800x600/111827/ffffff?text=Gambar+Gagal+Dimuat';
+                        els.fullscreenImage.style.opacity = '1';
+                        els.fullscreenImage.classList.remove('opacity-0');
+                        els.fullscreenLoader.classList.add('hidden');
+                    }
+                });
             }
 
             // Preload foto sebelum & sesudah di memori browser
